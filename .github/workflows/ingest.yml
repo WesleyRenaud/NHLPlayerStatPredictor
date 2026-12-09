@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 7 * * *'
   workflow_dispatch:
+    inputs:
+      record_activity:
+        description: Record repository activity even if main had a recent commit
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -16,6 +21,9 @@ on:
 concurrency:
   group: ingest
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   ingest:
@@ -64,3 +72,48 @@ jobs:
             data/raw
           if-no-files-found: error
           retention-days: 14
+
+  # GitHub disables scheduled workflows on a public repository after 60 days
+  # without a commit on the default branch. Ingest runs do not count.
+  record-activity:
+    needs: ingest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+          ssh-key: ${{ secrets.INGEST_ACTIVITY_DEPLOY_KEY }}
+
+      - name: Record activity when main has been quiet
+        env:
+          FORCE: ${{ inputs.record_activity == true }}
+        run: |
+          set -euo pipefail
+          age_days=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "Last commit on main is ${age_days} days old."
+          if [ "$FORCE" != "true" ] && [ "$age_days" -lt 40 ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p data
+          python3 - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          with open("data/last_ingest.json", "w") as stamp:
+              json.dump(
+                  {
+                      "ingested_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "run_id": os.environ["GITHUB_RUN_ID"],
+                  },
+                  stamp,
+                  indent=2,
+              )
+              stamp.write("\n")
+          PY
+          git add data/last_ingest.json
+          git commit -m "Recorded ingest."
+          git push origin HEAD:main
