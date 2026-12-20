@@ -13,6 +13,7 @@ class NhlClient():
    WEB_BASE = 'https://api-web.nhle.com'
    PAGE_SIZE = 100
    REGULAR_SEASON_GAME_TYPE_ID = 2
+   PLAYER_SORT = '[{"property":"playerId","direction":"ASC"}]'
 
    @classmethod
    def seasons( cls, force: bool = False ) -> list[ SeasonLength ]:
@@ -105,9 +106,7 @@ class NhlClient():
          season_id: int ) -> Types.JsonObjectList:
       return cls._fetch_all_rows(
          f'{ NhlClient.STATS_BASE }/skater/{ report }',
-         cls._page_params(
-            f'gameTypeId={ NhlClient.REGULAR_SEASON_GAME_TYPE_ID } '
-            f'and seasonId={ season_id }' ) )
+         cls._page_params( cls._season_exp( season_id ) ) )
 
 
    @classmethod
@@ -165,9 +164,7 @@ class NhlClient():
       return cls._fetch_all_rows(
          f'{ NhlClient.STATS_BASE }/skater/summary',
          cls._game_page_params(
-            f'gameTypeId={ NhlClient.REGULAR_SEASON_GAME_TYPE_ID } '
-            f'and seasonId={ season_id } '
-            f'and teamAbbrev="{ team_abbrev }"' ) )
+            cls._game_exp( season_id, cls._franchise_id( team_abbrev ) ) ) )
 
 
    @classmethod
@@ -196,11 +193,44 @@ class NhlClient():
 
 
    @classmethod
+   def _season_exp( cls, season_id: int ) -> str:
+      return (
+         f'gameTypeId={ NhlClient.REGULAR_SEASON_GAME_TYPE_ID } '
+         f'and seasonId<={ season_id } '
+         f'and seasonId>={ season_id }' )
+
+
+   @classmethod
+   def _game_exp( cls, season_id: int, franchise_id: int ) -> str:
+      return f'franchiseId={ franchise_id } and { cls._season_exp( season_id ) }'
+
+
+   @classmethod
+   def _franchise_id( cls, team_abbrev: str ) -> int:
+      for row in cls._team_rows():
+         if str( row.get( 'triCode' ) ) == team_abbrev:
+            return int( row[ 'franchiseId' ] )
+
+      raise RuntimeError( f'No NHL franchise for { team_abbrev }' )
+
+
+   @classmethod
+   def _team_rows( cls ) -> Types.JsonObjectList:
+      return JsonFileCache().get_list( 'teams', cls._fetch_teams, False )
+
+
+   @classmethod
+   def _fetch_teams( cls ) -> Types.JsonObjectList:
+      return cls._data_rows(
+         JsonHttpClient.get_json( f'{ NhlClient.STATS_BASE }/team' ) )
+
+
+   @classmethod
    def _page_params( cls, cayenne_exp: str ) -> dict[ str, str | int ]:
       return {
          'isAggregate': 'false',
          'isGame': 'false',
-         'sort': 'playerId',
+         'sort': NhlClient.PLAYER_SORT,
          'cayenneExp': cayenne_exp,
       }
 
@@ -210,7 +240,7 @@ class NhlClient():
       return {
          'isAggregate': 'false',
          'isGame': 'true',
-         'sort': 'gameDate',
+         'sort': NhlClient.PLAYER_SORT,
          'cayenneExp': cayenne_exp,
       }
 
